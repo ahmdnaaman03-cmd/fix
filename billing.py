@@ -24,7 +24,9 @@ DASHBOARD_HTML = """
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f6f6f7; margin: 0; padding: 24px; color: #202223; }
         .card { background: #fff; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 20px; max-width: 900px; margin: 0 auto 20px; }
         .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e1e3e5; padding-bottom: 16px; margin-bottom: 16px; }
-        .banner { padding: 12px 16px; border-radius: 6px; margin-bottom: 16px; font-size: 14px; line-height: 1.45; }
+        .banner { padding: 12px 36px 12px 16px; border-radius: 6px; margin-bottom: 16px; font-size: 14px; line-height: 1.45; position: relative; }
+        .banner-dismiss { background: none; border: none; color: inherit; font-size: 18px; line-height: 1; cursor: pointer; position: absolute; top: 8px; right: 10px; opacity: 0.7; }
+        .banner-dismiss:hover { opacity: 1; }
         .banner-warn { background: #fff5ea; border: 1px solid #e1b878; color: #594400; }
         .banner-info { background: #fef3f2; border: 1px solid #f4c7c3; color: #7a271a; }
         .banner-success { background: #e3f1df; border: 1px solid #95c9b4; color: #0c5132; }
@@ -71,7 +73,8 @@ DASHBOARD_HTML = """
             <strong>Previous Subscription Cancelled:</strong> Your previous Fixer Pro subscription was automatically cancelled when the app was uninstalled. Your store is currently on the <strong>Free plan</strong>. You can resubscribe below at any time.
         </div>
         {% elif plan != 'pro' and sub_status == 'downgraded' %}
-        <div class="banner banner-success">
+        <div id="downgraded-banner" class="banner banner-success">
+            <button type="button" class="banner-dismiss" onclick="dismissDowngradeBanner()" aria-label="Dismiss">&times;</button>
             <strong>Plan Downgraded to Free:</strong> Your Fixer Pro subscription has been cancelled in Shopify Billing. Your store is now on the <strong>Free plan</strong> (up to {{ free_limit }} orders/month), and you can upgrade again below at any time.
         </div>
         {% elif plan != 'pro' and sub_status == 'declined' %}
@@ -199,12 +202,34 @@ DASHBOARD_HTML = """
     </div>
 
     <script>
+        const fixerShop = {{ store_id | tojson }};
+        const fixerPlan = {{ plan | tojson }};
+        const fixerSubStatus = {{ sub_status | tojson }};
+        const fixerValidCount = {{ valid_count | tojson }};
+        const fixerRiskedCount = {{ risked_count | tojson }};
+        const fixerTotalProcessed = fixerValidCount + fixerRiskedCount;
+        const downgradeDismissKey = "fixer_dismissed_downgrade_" + fixerShop;
+
+        try {
+            if (fixerPlan === "pro") {
+                localStorage.removeItem(downgradeDismissKey);
+            } else if (fixerSubStatus === "downgraded" && localStorage.getItem(downgradeDismissKey) === "1") {
+                const bannerEl = document.getElementById("downgraded-banner");
+                if (bannerEl) bannerEl.style.display = "none";
+            }
+        } catch (e) {}
+
+        function dismissDowngradeBanner() {
+            const bannerEl = document.getElementById("downgraded-banner");
+            if (bannerEl) bannerEl.style.display = "none";
+            try { localStorage.setItem(downgradeDismissKey, "1"); } catch (e) {}
+        }
+
         document.addEventListener("DOMContentLoaded", async function () {
             if (window.shopify && typeof window.shopify.idToken === "function") {
                 try {
-                    const shop = {{ store_id | tojson }};
                     const token = await window.shopify.idToken();
-                    await fetch(`/api/fixer/session-ping?shop=${encodeURIComponent(shop)}`, {
+                    await fetch(`/api/fixer/session-ping?shop=${encodeURIComponent(fixerShop)}`, {
                         method: "POST",
                         headers: {
                             "Authorization": "Bearer " + token,
@@ -214,6 +239,33 @@ DASHBOARD_HTML = """
                     });
                 } catch (e) {
                     console.log("App Bridge session check:", e);
+                }
+            }
+
+            const reviewEligible = (fixerRiskedCount >= 1) || (fixerTotalProcessed >= 10);
+            const reviewSessionKey = "fixer_review_requested_" + fixerShop;
+            if (
+                reviewEligible &&
+                window.shopify &&
+                window.shopify.reviews &&
+                typeof window.shopify.reviews.request === "function"
+            ) {
+                let requestedThisSession = false;
+                try {
+                    requestedThisSession = sessionStorage.getItem(reviewSessionKey) === "1";
+                } catch (e) {}
+                if (!requestedThisSession) {
+                    setTimeout(async function () {
+                        try {
+                            try { sessionStorage.setItem(reviewSessionKey, "1"); } catch (e) {}
+                            const result = await window.shopify.reviews.request();
+                            if (result && !result.success) {
+                                console.log("Review modal skipped:", result.code, result.message);
+                            }
+                        } catch (e) {
+                            console.log("Review modal error:", e);
+                        }
+                    }, 1500);
                 }
             }
         });
