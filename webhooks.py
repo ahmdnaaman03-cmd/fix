@@ -5,7 +5,7 @@ import sqlite3
 import urllib.request
 import urllib.error
 from flask import request, jsonify, has_app_context, current_app
-from db import DB_PATH, FREE_TIER_LIMIT
+from db import DB_PATH, FREE_TIER_LIMIT, get_current_usage_month, ensure_monthly_usage_reset
 from utils import verify_shopify_hmac, extract_order_phone, validate_and_format_phone
 from oauth import refresh_store_token
 
@@ -119,11 +119,14 @@ def process_order_data(store_id, data):
             fixer_id = f"fx_{uuid.uuid4().hex[:8]}"
             access_token, plan, orders_count = None, "free", 0
             cur.execute(
-                "INSERT INTO stores (fixer_id, store_id, plan, subscription_status, orders_count) VALUES (?, ?, ?, 'none', ?)",
-                (fixer_id, store_id, plan, orders_count)
+                "INSERT INTO stores (fixer_id, store_id, plan, subscription_status, orders_count, usage_month) VALUES (?, ?, ?, 'none', ?, ?)",
+                (fixer_id, store_id, plan, orders_count, get_current_usage_month())
             )
         else:
             fixer_id, access_token, plan, orders_count = row
+            reset_count = ensure_monthly_usage_reset(conn, store_id)
+            if reset_count is not None:
+                orders_count = reset_count
 
         if order_id != "0":
             cur.execute(

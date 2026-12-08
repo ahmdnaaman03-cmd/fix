@@ -6,7 +6,7 @@ import sqlite3
 import urllib.request
 import urllib.error
 from flask import request, redirect, jsonify, render_template_string, has_app_context, current_app
-from db import DB_PATH, FREE_TIER_LIMIT, APP_URL, SHOPIFY_API_KEY
+from db import DB_PATH, FREE_TIER_LIMIT, APP_URL, SHOPIFY_API_KEY, ensure_monthly_usage_reset
 from utils import verify_oauth_hmac
 from oauth import refresh_store_token, sync_store_subscription, fetch_active_subscriptions_graphql
 from webhooks import sync_recent_orders_graphql
@@ -274,8 +274,43 @@ DASHBOARD_HTML = """
 </html>
 """
 
+def is_partner_development_store(shop, token):
+    graphql_payload = {
+        "query": """
+        query ShopPlanType {
+          shop {
+            plan {
+              partnerDevelopment
+            }
+          }
+        }
+        """
+    }
+    req = urllib.request.Request(
+        f"https://{shop}/admin/api/2026-01/graphql.json",
+        data=json.dumps(graphql_payload).encode("utf-8"),
+        headers={
+            "X-Shopify-Access-Token": token,
+            "Content-Type": "application/json"
+        },
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            res_data = json.loads(resp.read().decode("utf-8"))
+            plan_data = ((res_data.get("data") or {}).get("shop") or {}).get("plan") or {}
+            if "partnerDevelopment" in plan_data and plan_data["partnerDevelopment"] is not None:
+                return bool(plan_data["partnerDevelopment"])
+    except Exception as e:
+        print(f"[Fixer] partnerDevelopment check fallback: {e}", file=sys.stderr)
+    return None
+
 def create_shopify_charge(shop, token, return_url):
-    is_test_charge = os.environ.get("SHOPIFY_BILLING_TEST", "true").lower() == "true"
+    partner_dev = is_partner_development_store(shop, token)
+    if partner_dev is not None:
+        is_test_charge = partner_dev
+    else:
+        is_test_charge = os.environ.get("SHOPIFY_BILLING_TEST", "true").lower() == "true"
     graphql_payload = {
         "query": """
         mutation AppSubscriptionCreate($name: String!, $lineItems: [AppSubscriptionLineItemInput!]!, $returnUrl: URL!, $test: Boolean) {
@@ -423,11 +458,15 @@ def register_billing(bp):
             sync_recent_orders_graphql(shop)
 
         with sqlite3.connect(DB_PATH) as conn:
+            reset_count = ensure_monthly_usage_reset(conn, shop)
             cur = conn.cursor()
-            cur.execute("SELECT orders_count FROM stores WHERE store_id = ?", (shop,))
-            fresh_count = cur.fetchone()
-            if fresh_count is not None:
-                orders_used = fresh_count[0]
+            if reset_count is not None:
+                orders_used = reset_count
+            else:
+                cur.execute("SELECT orders_count FROM stores WHERE store_id = ?", (shop,))
+                fresh_count = cur.fetchone()
+                if fresh_count is not None:
+                    orders_used = fresh_count[0]
 
             cur.execute(
                 "SELECT order_id, order_name, raw_phone, clean_phone, status FROM order_logs WHERE store_id = ? ORDER BY id DESC LIMIT 15",

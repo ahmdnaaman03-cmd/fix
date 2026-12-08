@@ -1,7 +1,7 @@
 import hmac
 import sqlite3
 from flask import request, jsonify, render_template_string
-from db import DB_PATH, FREE_TIER_LIMIT
+from db import DB_PATH, FREE_TIER_LIMIT, ensure_monthly_usage_reset
 
 PRIVACY_HTML = """
 <!DOCTYPE html>
@@ -20,6 +20,7 @@ PRIVACY_HTML = """
 </body>
 </html>
 """
+
 
 def register_routes(bp):
     @bp.route("/", methods=["GET"])
@@ -53,10 +54,13 @@ def register_routes(bp):
             if not provided_fixer_id or not hmac.compare_digest(actual_fixer_id, provided_fixer_id):
                 return jsonify({"error": "unauthorized_store_access"}), 403
 
+            fresh_count = ensure_monthly_usage_reset(conn, store_id)
+            orders_used = fresh_count if fresh_count is not None else row[2]
+
             return jsonify({
                 "fixer_id": actual_fixer_id,
                 "store_id": store_id,
                 "plan": row[1],
-                "orders_used": row[2],
+                "orders_used": orders_used,
                 "free_limit": FREE_TIER_LIMIT
             }), 200
