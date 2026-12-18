@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 import hmac
@@ -10,10 +11,16 @@ import urllib.error
 from flask import request, redirect, jsonify, make_response, has_app_context, current_app
 from db import DB_PATH, SHOPIFY_API_KEY, SHOPIFY_API_SECRET, APP_URL
 from utils import verify_oauth_hmac
-from security import is_valid_shop, generate_oauth_state
+from security import is_valid_shop, generate_oauth_state, verify_shopify_jwt
+
+def _oauth_credentials():
+    api_key = (os.environ.get("SHOPIFY_API_KEY") or SHOPIFY_API_KEY or "").strip()
+    api_secret = (os.environ.get("SHOPIFY_API_SECRET") or SHOPIFY_API_SECRET or "").strip()
+    return api_key, api_secret
 
 def refresh_store_token(shop):
-    if not SHOPIFY_API_KEY or not SHOPIFY_API_SECRET:
+    api_key, api_secret = _oauth_credentials()
+    if not api_key or not api_secret:
         return None
     with sqlite3.connect(DB_PATH) as conn:
         cur = conn.cursor()
@@ -26,8 +33,8 @@ def refresh_store_token(shop):
     req = urllib.request.Request(
         f"https://{shop}/admin/oauth/access_token",
         data=json.dumps({
-            "client_id": SHOPIFY_API_KEY,
-            "client_secret": SHOPIFY_API_SECRET,
+            "client_id": api_key,
+            "client_secret": api_secret,
             "grant_type": "refresh_token",
             "refresh_token": refresh_tok
         }).encode("utf-8"),
@@ -50,6 +57,80 @@ def refresh_store_token(shop):
     except Exception:
         pass
     return None
+
+def exchange_session_token(shop, session_token):
+    api_key, api_secret = _oauth_credentials()
+    if not is_valid_shop(shop) or not session_token or not api_key or not api_secret:
+        return None, None
+
+    req = urllib.request.Request(
+        f"https://{shop}/admin/oauth/access_token",
+        data=json.dumps({
+            "client_id": api_key,
+            "client_secret": api_secret,
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "subject_token": session_token,
+            "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+            "requested_token_type": "urn:shopify:params:oauth:token-type:offline-access-token",
+            "expiring": 1
+        }).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+        },
+        method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            token_data = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        print(f"[Fixer] Token exchange failed for {shop}: {e}", file=sys.stderr)
+        return None, None
+
+    access_token = token_data.get("access_token")
+    refresh_token = token_data.get("refresh_token")
+    if not access_token:
+        return None, None
+
+    with sqlite3.connect(DB_PATH) as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT fixer_id FROM stores WHERE store_id = ?", (shop,))
+        row = cur.fetchone()
+        if not row:
+            fixer_id = f"fx_{uuid.uuid4().hex[:8]}"
+            cur.execute(
+                "INSERT INTO stores (fixer_id, store_id, access_token, refresh_token, plan, subscription_status, orders_count) VALUES (?, ?, ?, ?, 'free', 'none', 0)",
+                (fixer_id, shop, access_token, refresh_token)
+            )
+        else:
+            fixer_id = row[0]
+            cur.execute(
+                "UPDATE stores SET access_token = ?, refresh_token = COALESCE(?, refresh_token) WHERE store_id = ?",
+                (access_token, refresh_token, shop)
+            )
+        conn.commit()
+
+    return fixer_id, access_token
+
+def ensure_store_from_session_token(shop, session_token, force_exchange=False):
+    payload = verify_shopify_jwt(session_token, expected_shop=shop or None)
+    if not payload:
+        return None, None
+    dest = payload.get("dest", "")
+    resolved_shop = shop or dest.replace("https://", "").replace("http://", "").split("/")[0]
+    if not is_valid_shop(resolved_shop):
+        return None, None
+
+    if not force_exchange:
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute(
+                "SELECT fixer_id, access_token FROM stores WHERE store_id = ?",
+                (resolved_shop,)
+            ).fetchone()
+        if row and row[1] and len(row[1]) > 10:
+            return row[0], row[1]
+
+    return exchange_session_token(resolved_shop, session_token)
 
 def fetch_active_subscriptions_graphql(shop, access_token):
     graphql_payload = {

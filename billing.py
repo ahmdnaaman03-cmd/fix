@@ -8,7 +8,7 @@ import urllib.error
 from flask import request, redirect, jsonify, render_template_string, has_app_context, current_app
 from db import DB_PATH, FREE_TIER_LIMIT, APP_URL, SHOPIFY_API_KEY, ensure_monthly_usage_reset
 from utils import verify_oauth_hmac
-from oauth import refresh_store_token, sync_store_subscription, fetch_active_subscriptions_graphql
+from oauth import refresh_store_token, sync_store_subscription, fetch_active_subscriptions_graphql, ensure_store_from_session_token
 from webhooks import sync_recent_orders_graphql
 from security import is_valid_shop, generate_csrf_token, verify_csrf_token, verify_shopify_jwt
 
@@ -424,14 +424,42 @@ def register_billing(bp):
         payload = verify_shopify_jwt(token, expected_shop=shop or None)
         if not payload:
             return jsonify({"error": "invalid_session_token"}), 401
+        body = request.get_json(silent=True) or {}
+        if body.get("exchange"):
+            ex_fixer_id, ex_token = ensure_store_from_session_token(
+                shop, token, force_exchange=bool(body.get("force"))
+            )
+            if not ex_fixer_id:
+                return jsonify({"error": "token_exchange_failed"}), 401
+            return jsonify({
+                "status": "session_verified",
+                "fixer_id": ex_fixer_id,
+                "token_ready": bool(ex_token)
+            }), 200
         return jsonify({"status": "session_verified"}), 200
 
     @bp.route("/dashboard", methods=["GET"])
     def merchant_dashboard():
         shop = request.args.get("shop", "")
         fixer_id = request.args.get("fixer_id", "")
+        id_token = request.args.get("id_token", "")
         if not is_valid_shop(shop):
             return jsonify({"error": "invalid_shop_domain"}), 400
+
+        active_api_key = os.environ.get("SHOPIFY_API_KEY") or SHOPIFY_API_KEY or "eaab80121282dc9f5cc31d491bd073f1"
+        has_valid_id_token = False
+        if id_token:
+            exchanged_fixer_id, _ = ensure_store_from_session_token(shop, id_token)
+            if exchanged_fixer_id:
+                has_valid_id_token = True
+                if not fixer_id:
+                    fixer_id = exchanged_fixer_id
+
+        has_valid_shopify_hmac = bool(
+            request.args.get("hmac")
+            and verify_oauth_hmac(request.args.to_dict())
+        )
+
         with sqlite3.connect(DB_PATH) as conn:
             cur = conn.cursor()
             cur.execute(
@@ -440,14 +468,29 @@ def register_billing(bp):
             )
             row = cur.fetchone()
             if not row:
+                if has_valid_shopify_hmac:
+                    bootstrap_html = (
+                        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+                        '<title>Loading Fixer...</title>'
+                        '<meta name="shopify-api-key" content="{{ api_key }}" />'
+                        '<script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>'
+                        '</head><body style="font-family:-apple-system,sans-serif;padding:40px;text-align:center;color:#202223;">'
+                        '<p>Setting up Fixer for your store...</p>'
+                        '<script>document.addEventListener("DOMContentLoaded",async function(){try{'
+                        'const shop={{ shop | tojson }};const token=await window.shopify.idToken();'
+                        'const r=await fetch(`/api/fixer/session-ping?shop=${encodeURIComponent(shop)}`,{'
+                        'method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},'
+                        'body:JSON.stringify({exchange:true})});const d=await r.json();'
+                        'if(r.ok&&d.fixer_id){window.location.replace(`/api/fixer/dashboard?shop=${encodeURIComponent(shop)}&fixer_id=${encodeURIComponent(d.fixer_id)}`);return;}'
+                        '}catch(e){console.error(e);}'
+                        'document.body.innerHTML="<p>Could not initialize session. Please reload the page.</p>";});</script>'
+                        '</body></html>'
+                    )
+                    return render_template_string(bootstrap_html, api_key=active_api_key, shop=shop), 200
                 return jsonify({"error": "unauthorized_or_not_found"}), 403
             db_fixer_id, access_token, plan, orders_used, sub_status = row
             has_valid_fixer_id = bool(fixer_id and hmac.compare_digest(db_fixer_id, fixer_id))
-            has_valid_shopify_hmac = bool(
-                request.args.get("hmac")
-                and verify_oauth_hmac(request.args.to_dict())
-            )
-            if not (has_valid_fixer_id or has_valid_shopify_hmac):
+            if not (has_valid_fixer_id or has_valid_shopify_hmac or has_valid_id_token):
                 return jsonify({"error": "unauthorized_or_not_found"}), 403
             sub_status = sub_status or "none"
 
@@ -491,7 +534,7 @@ def register_billing(bp):
                 free_limit=FREE_TIER_LIMIT,
                 valid_count=valid_count,
                 risked_count=risked_count,
-                api_key=SHOPIFY_API_KEY or "eaab80121282dc9f5cc31d491bd073f1",
+                api_key=active_api_key,
                 logs=logs
             ), 200
 
