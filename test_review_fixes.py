@@ -211,3 +211,47 @@ def test_oauth_callback_succeeds_without_third_party_cookies_in_iframe(client, m
 
     replay_resp = client.get(f"/api/fixer/auth/callback?{qs}")
     assert replay_resp.status_code == 403
+
+def test_order_update_sets_order_phone_and_protects_redacted_address(monkeypatch):
+    captured = {}
+
+    def mock_exec(shop, token, order_input):
+        captured.update(order_input)
+        return True
+
+    monkeypatch.setattr(fixer_webhooks, "execute_order_update_graphql", mock_exec)
+    action = fixer_webhooks.update_shopify_order(
+        "0eyebe-mw.myshopify.com",
+        "shpat_valid_token_123456",
+        "555001",
+        {"tags": "", "shipping_address": {"country_code": "IN", "phone": "9876543210", "address1": None, "first_name": None}},
+        "+919876543210",
+        "valid"
+    )
+    assert action == "phone_updated_and_tagged"
+    assert captured["phone"] == "+919876543210"
+    assert "shippingAddress" not in captured
+    assert "Fixer: E.164 Verified" in captured["tags"]
+
+def test_sync_orders_query_omits_unapproved_level2_fields(monkeypatch):
+    captured = {}
+
+    class DummyResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self):
+            return json.dumps({"data": {"orders": {"edges": []}}}).encode("utf-8")
+
+    def fake_urlopen(req, timeout=10):
+        captured["query"] = json.loads(req.data.decode("utf-8"))["query"]
+        return DummyResp()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    fixer_webhooks._fetch_recent_orders_graphql_impl("0eyebe-mw.myshopify.com", "shpat_valid_token_123456")
+    q = captured["query"]
+    for forbidden in ("firstName", "lastName", "address1", "address2", "zip"):
+        assert forbidden not in q
+    assert "countryCodeV2" in q
+    assert "customer" in q

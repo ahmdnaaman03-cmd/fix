@@ -40,8 +40,11 @@ def execute_order_update_graphql(shop, access_token, order_input):
     )
     with urllib.request.urlopen(req, timeout=10) as resp:
         res_body = json.loads(resp.read().decode("utf-8"))
+        gql_errors = res_body.get("errors") or []
         user_errors = ((res_body.get("data") or {}).get("orderUpdate") or {}).get("userErrors") or []
-        return resp.status in (200, 201) and not user_errors
+        if gql_errors or user_errors:
+            print(f"[Fixer] orderUpdate errors for {shop}: gql={gql_errors} user={user_errors}", file=sys.stderr)
+        return resp.status in (200, 201) and not user_errors and not gql_errors
 
 def update_shopify_order(shop, access_token, order_id, data, clean_phone, status, is_duplicate=False):
     if not access_token or not len(access_token) > 10 or order_id == "0":
@@ -61,8 +64,13 @@ def update_shopify_order(shop, access_token, order_id, data, clean_phone, status
         existing_tags.append("Fixer: E.164 Verified")
         if is_duplicate:
             existing_tags.append("Fixer: Duplicate Order")
+        order_input["phone"] = clean_phone
         shipping = dict(data.get("shipping_address") or {})
-        if shipping:
+        has_full_address = bool(
+            shipping.get("address1")
+            and (shipping.get("first_name") or shipping.get("last_name"))
+        )
+        if has_full_address:
             addr_input = {"phone": clean_phone}
             field_map = {
                 "first_name": "firstName",
@@ -209,15 +217,7 @@ def _fetch_recent_orders_graphql_impl(shop, access_token, limit=15):
                 phone
                 tags
                 shippingAddress {{
-                  firstName
-                  lastName
-                  address1
-                  address2
-                  city
-                  provinceCode
                   countryCodeV2
-                  zip
-                  company
                   phone
                 }}
                 billingAddress {{
