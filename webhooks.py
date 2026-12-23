@@ -5,7 +5,7 @@ import sqlite3
 import urllib.request
 import urllib.error
 from flask import request, jsonify, has_app_context, current_app
-from db import DB_PATH, FREE_TIER_LIMIT, get_current_usage_month, ensure_monthly_usage_reset
+from db import DB_PATH, FREE_TIER_LIMIT, SHOPIFY_API_VERSION, get_current_usage_month, ensure_monthly_usage_reset
 from utils import verify_shopify_hmac, extract_order_phone, validate_and_format_phone
 from oauth import refresh_store_token
 
@@ -30,7 +30,7 @@ def execute_order_update_graphql(shop, access_token, order_input):
         }
     }
     req = urllib.request.Request(
-        f"https://{shop}/admin/api/2026-01/graphql.json",
+        f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/graphql.json",
         data=json.dumps(graphql_payload).encode("utf-8"),
         headers={
             "X-Shopify-Access-Token": access_token,
@@ -273,7 +273,7 @@ def _fetch_recent_orders_graphql_impl(shop, access_token, limit=15):
     )
     for query in queries:
         req = urllib.request.Request(
-            f"https://{shop}/admin/api/2026-01/graphql.json",
+            f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/graphql.json",
             data=json.dumps({"query": query}).encode("utf-8"),
             headers={
                 "X-Shopify-Access-Token": access_token,

@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 import urllib.error
 from flask import request, redirect, jsonify, make_response, has_app_context, current_app
-from db import DB_PATH, SHOPIFY_API_KEY, SHOPIFY_API_SECRET, APP_URL
+from db import DB_PATH, SHOPIFY_API_KEY, SHOPIFY_API_SECRET, APP_URL, SHOPIFY_API_VERSION
 from utils import verify_oauth_hmac
 from security import is_valid_shop, generate_oauth_state, verify_shopify_jwt
 
@@ -148,7 +148,7 @@ def fetch_active_subscriptions_graphql(shop, access_token):
         """
     }
     req = urllib.request.Request(
-        f"https://{shop}/admin/api/2026-01/graphql.json",
+        f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/graphql.json",
         data=json.dumps(graphql_payload).encode("utf-8"),
         headers={
             "X-Shopify-Access-Token": access_token,
@@ -246,7 +246,7 @@ def register_webhook_graphql(shop, access_token, topic, callback_path):
             }
         }
         req = urllib.request.Request(
-            f"https://{shop}/admin/api/2026-01/graphql.json",
+            f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/graphql.json",
             data=json.dumps(graphql_payload).encode("utf-8"),
             headers={
                 "X-Shopify-Access-Token": token,

@@ -7,6 +7,7 @@ FREE_TIER_LIMIT = 50
 SHOPIFY_API_KEY = os.environ.get("SHOPIFY_API_KEY", "")
 SHOPIFY_API_SECRET = os.environ.get("SHOPIFY_API_SECRET", "")
 APP_URL = os.environ.get("APP_URL", "https://Orderping.pythonanywhere.com")
+SHOPIFY_API_VERSION = "2026-10"
 
 
 def get_current_usage_month():

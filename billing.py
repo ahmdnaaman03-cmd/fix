@@ -6,7 +6,7 @@ import sqlite3
 import urllib.request
 import urllib.error
 from flask import request, redirect, jsonify, render_template_string, has_app_context, current_app
-from db import DB_PATH, FREE_TIER_LIMIT, APP_URL, SHOPIFY_API_KEY, ensure_monthly_usage_reset
+from db import DB_PATH, FREE_TIER_LIMIT, APP_URL, SHOPIFY_API_KEY, SHOPIFY_API_VERSION, ensure_monthly_usage_reset
 from utils import verify_oauth_hmac
 from oauth import refresh_store_token, sync_store_subscription, fetch_active_subscriptions_graphql, ensure_store_from_session_token
 from webhooks import sync_recent_orders_graphql
@@ -287,7 +287,7 @@ def is_partner_development_store(shop, token):
         """
     }
     req = urllib.request.Request(
-        f"https://{shop}/admin/api/2026-01/graphql.json",
+        f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/graphql.json",
         data=json.dumps(graphql_payload).encode("utf-8"),
         headers={
             "X-Shopify-Access-Token": token,
@@ -346,7 +346,7 @@ def create_shopify_charge(shop, token, return_url):
         }
     }
     req = urllib.request.Request(
-        f"https://{shop}/admin/api/2026-01/graphql.json",
+        f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/graphql.json",
         data=json.dumps(graphql_payload).encode("utf-8"),
         headers={
             "X-Shopify-Access-Token": token,
@@ -382,7 +382,7 @@ def cancel_shopify_subscription(shop, token, subscription_id):
         }
     }
     req = urllib.request.Request(
-        f"https://{shop}/admin/api/2026-01/graphql.json",
+        f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/graphql.json",
         data=json.dumps(graphql_payload).encode("utf-8"),
         headers={
             "X-Shopify-Access-Token": token,
