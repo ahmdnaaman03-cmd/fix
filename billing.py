@@ -62,7 +62,7 @@ DASHBOARD_HTML = """
                 <p style="margin:4px 0 0; color:#6d7175;">Store: {{ store_id }}</p>
             </div>
             <div>
-                <span class="badge {{ 'badge-pro' if plan == 'pro' else 'badge-free' }}">
+                <span class="badge {{ 'badge-pro' if plan == 'pro' else ('badge-invalid' if orders_used >= free_limit else ('badge-dup' if orders_used >= (free_limit * 0.8) else 'badge-free')) }}">
                     Plan: {{ plan|upper }} ({{ orders_used }} / {{ 'Unlimited' if plan == 'pro' else free_limit }} orders)
                 </span>
             </div>
@@ -84,6 +84,32 @@ DASHBOARD_HTML = """
         {% elif plan == 'pro' %}
         <div class="banner banner-success">
             <strong>Subscription Active:</strong> Your <strong>Fixer Pro ($4.99/month)</strong> plan is active with unlimited E.164 phone validation, duplicate detection &amp; auto-tagging.
+        </div>
+        {% endif %}
+
+        {% if plan != 'pro' and orders_used >= free_limit %}
+        <div class="banner banner-info" style="display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; padding-right:16px;">
+            <div style="flex:1; min-width:240px;">
+                <strong>Free Monthly Limit Reached ({{ orders_used }} / {{ free_limit }} orders):</strong> Automatic phone formatting and tagging is paused for the rest of this month with no automatic charges. Upgrade to <strong>Fixer Pro ($4.99/month)</strong> for unlimited orders, or wait for your free quota to reset on the 1st of next month.
+            </div>
+            <form method="POST" action="/api/fixer/billing/upgrade" target="_top" style="margin:0;">
+                <input type="hidden" name="shop" value="{{ store_id }}">
+                <input type="hidden" name="fixer_id" value="{{ fixer_id }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn">Upgrade to Pro ($4.99/mo)</button>
+            </form>
+        </div>
+        {% elif plan != 'pro' and orders_used >= (free_limit * 0.8) %}
+        <div class="banner banner-warn" style="display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; padding-right:16px;">
+            <div style="flex:1; min-width:240px;">
+                <strong>Approaching Free Monthly Limit ({{ orders_used }} / {{ free_limit }} orders):</strong> You have <strong>{{ free_limit - orders_used }}</strong> free validated {{ 'order' if (free_limit - orders_used) == 1 else 'orders' }} remaining this month. Formatting pauses automatically at {{ free_limit }} orders with no automatic charges.
+            </div>
+            <form method="POST" action="/api/fixer/billing/upgrade" target="_top" style="margin:0;">
+                <input type="hidden" name="shop" value="{{ store_id }}">
+                <input type="hidden" name="fixer_id" value="{{ fixer_id }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn">Upgrade to Pro ($4.99/mo)</button>
+            </form>
         </div>
         {% endif %}
 

@@ -112,6 +112,76 @@ def update_shopify_order(shop, access_token, order_id, data, clean_phone, status
         pass
     return "logged_locally"
 
+FREE_LIMIT_TAG = "Fixer: Free Limit Reached"
+
+def _execute_tags_add_graphql_impl(shop, access_token, order_gid, tags):
+    graphql_payload = {
+        "query": """
+        mutation tagsAdd($id: ID!, $tags: [String!]!) {
+          tagsAdd(id: $id, tags: $tags) {
+            node {
+              id
+            }
+            userErrors {
+              field
+              message
+            }
+          }
+        }
+        """,
+        "variables": {
+            "id": order_gid,
+            "tags": tags
+        }
+    }
+    req = urllib.request.Request(
+        f"https://{shop}/admin/api/{SHOPIFY_API_VERSION}/graphql.json",
+        data=json.dumps(graphql_payload).encode("utf-8"),
+        headers={
+            "X-Shopify-Access-Token": access_token,
+            "Content-Type": "application/json"
+        },
+        method="POST"
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        res_body = json.loads(resp.read().decode("utf-8"))
+        gql_errors = res_body.get("errors") or []
+        user_errors = ((res_body.get("data") or {}).get("tagsAdd") or {}).get("userErrors") or []
+        if gql_errors:
+            print(f"[Fixer] tagsAdd GraphQL errors: {gql_errors}", file=sys.stderr)
+        if user_errors:
+            print(f"[Fixer] tagsAdd userErrors: {user_errors}", file=sys.stderr)
+        return resp.status in (200, 201) and not gql_errors and not user_errors
+
+execute_tags_add_graphql = _execute_tags_add_graphql_impl
+
+def notify_limit_reached_order(shop, access_token, order_id):
+    if (
+        has_app_context()
+        and current_app.config.get("TESTING")
+        and execute_tags_add_graphql is _execute_tags_add_graphql_impl
+    ):
+        return "limit_reached_test_skip"
+    if not access_token or len(access_token) <= 10 or not order_id or order_id == "0":
+        return "limit_reached_silent"
+
+    order_gid = order_id if str(order_id).startswith("gid://") else f"gid://shopify/Order/{order_id}"
+    try:
+        if execute_tags_add_graphql(shop, access_token, order_gid, [FREE_LIMIT_TAG]):
+            return "tagged_limit_reached"
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            new_token = refresh_store_token(shop)
+            if new_token:
+                try:
+                    if execute_tags_add_graphql(shop, new_token, order_gid, [FREE_LIMIT_TAG]):
+                        return "tagged_limit_reached"
+                except Exception:
+                    pass
+    except Exception as e:
+        print(f"[Fixer] Limit tag error: {e}", file=sys.stderr)
+    return "limit_reached_silent"
+
 def process_order_data(store_id, data):
     order_id = str(data.get("id") or data.get("order_id", "0"))
     order_name = str(data.get("name") or "").strip()
@@ -119,21 +189,28 @@ def process_order_data(store_id, data):
         order_name = f"#{data['order_number']}"
     raw_phone, dial_code = extract_order_phone(data)
 
+    current_month = get_current_usage_month()
     with sqlite3.connect(DB_PATH) as conn:
         cur = conn.cursor()
-        cur.execute("SELECT fixer_id, access_token, plan, orders_count FROM stores WHERE store_id = ?", (store_id,))
+        cur.execute(
+            "SELECT fixer_id, access_token, plan, orders_count, limit_notified_month FROM stores WHERE store_id = ?",
+            (store_id,)
+        )
         row = cur.fetchone()
         if not row:
             fixer_id = f"fx_{uuid.uuid4().hex[:8]}"
-            access_token, plan, orders_count = None, "free", 0
+            access_token, plan, orders_count, limit_notified_month = None, "free", 0, None
             cur.execute(
                 "INSERT INTO stores (fixer_id, store_id, plan, subscription_status, orders_count, usage_month) VALUES (?, ?, ?, 'none', ?, ?)",
-                (fixer_id, store_id, plan, orders_count, get_current_usage_month())
+                (fixer_id, store_id, plan, orders_count, current_month)
             )
+            conn.commit()
         else:
-            fixer_id, access_token, plan, orders_count = row
-            reset_count = ensure_monthly_usage_reset(conn, store_id)
+            fixer_id, access_token, plan, orders_count, limit_notified_month = row
+            reset_count = ensure_monthly_usage_reset(conn, store_id, current_month=current_month)
             if reset_count is not None:
+                if reset_count == 0 and orders_count != 0:
+                    limit_notified_month = None
                 orders_count = reset_count
 
         if order_id != "0":
@@ -158,14 +235,28 @@ def process_order_data(store_id, data):
                     "free_limit": FREE_TIER_LIMIT
                 }
 
-        if plan == "free" and orders_count >= FREE_TIER_LIMIT:
-            return {
-                "fixer_id": fixer_id,
-                "store_id": store_id,
-                "status": "upgrade_required",
-                "price_usd": 4.99,
-                "message": "تم استهلاك الباقة المجانية (50 طلباً). يرجى الترقية لباقة 4.99$/شهرياً."
-            }
+    if plan == "free" and orders_count >= FREE_TIER_LIMIT:
+        limit_action = "limit_reached_silent"
+        if order_id != "0" and limit_notified_month != current_month:
+            limit_action = notify_limit_reached_order(store_id, access_token, order_id)
+            if limit_action == "tagged_limit_reached":
+                with sqlite3.connect(DB_PATH) as conn:
+                    conn.execute(
+                        "UPDATE stores SET limit_notified_month = ? WHERE store_id = ?",
+                        (current_month, store_id)
+                    )
+                    conn.commit()
+        return {
+            "fixer_id": fixer_id,
+            "store_id": store_id,
+            "status": "upgrade_required",
+            "price_usd": 4.99,
+            "shopify_action": limit_action,
+            "message": "تم استهلاك الباقة المجانية (50 طلباً). يرجى الترقية لباقة 4.99$/شهرياً."
+        }
+
+    with sqlite3.connect(DB_PATH) as conn:
+        cur = conn.cursor()
 
         clean_phone, status = validate_and_format_phone(raw_phone, default_country_code=dial_code)
 

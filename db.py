@@ -2,7 +2,7 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixer.db")
+DB_PATH = os.environ.get("FIXER_DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixer.db")
 FREE_TIER_LIMIT = 50
 SHOPIFY_API_KEY = os.environ.get("SHOPIFY_API_KEY", "")
 SHOPIFY_API_SECRET = os.environ.get("SHOPIFY_API_SECRET", "")
@@ -34,7 +34,7 @@ def ensure_monthly_usage_reset(conn, store_id, current_month=None):
         return orders_count
     if saved_month != month:
         cur.execute(
-            "UPDATE stores SET orders_count = 0, usage_month = ? WHERE store_id = ?",
+            "UPDATE stores SET orders_count = 0, usage_month = ?, limit_notified_month = NULL WHERE store_id = ?",
             (month, store_id)
         )
         conn.commit()
@@ -54,7 +54,8 @@ def init_db():
                 subscription_status TEXT DEFAULT 'none',
                 subscription_id TEXT,
                 orders_count INTEGER DEFAULT 0,
-                usage_month TEXT
+                usage_month TEXT,
+                limit_notified_month TEXT
             )
         """)
         migrations = (
@@ -63,6 +64,7 @@ def init_db():
             ("subscription_status", "TEXT DEFAULT 'none'"),
             ("subscription_id", "TEXT"),
             ("usage_month", "TEXT"),
+            ("limit_notified_month", "TEXT"),
         )
         for col, col_type in migrations:
             try:
